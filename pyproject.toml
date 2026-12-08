@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bounty-radar"
+version = "0.1.0"
+description = "A bounty-tracking AI agent built with OpenMinion 0.1 for Cortensor Hackathon #5"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "openminion>=0.1,<0.2",
+]
+
+[project.scripts]
+bounty-radar = "bounty_radar:main"
+
+[tool.setuptools]
+packages = ["bounty_radar"]

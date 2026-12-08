@@ -1,0 +1,8 @@
+# Runtime state — never committed.
+seen.json
+reports/
+.openminion/agents.json
+.openminion/
+__pycache__/
+*.pyc
+.venv/
