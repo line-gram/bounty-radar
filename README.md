@@ -111,6 +111,14 @@ bash demo.sh
 Runs the data-layer self-test, then the full agent scan, then shows the saved
 report and the updated seen store — the whole flow in about three minutes.
 The video is a screen recording of this script; no voice or camera is needed.
+The recorded demo is [`demo.mp4`](demo.mp4) (1–5 min, no voice).
+
+## Submission notes
+
+- [BUILDING_BLOCKS.md](BUILDING_BLOCKS.md) — the OpenMinion building blocks
+  tested, what worked, and what did not.
+- [WHAT_WE_LEARNED.md](WHAT_WE_LEARNED.md) — findings and actionable
+  product feedback.
 
 ## What worked
 
