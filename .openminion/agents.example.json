@@ -1,0 +1,19 @@
+{
+  "agents": {
+    "bounty-radar": {
+      "action_policy": {
+        "mode": "bypass"
+      },
+      "model": "qwen4-max",
+      "provider": "custom-openai-compatible"
+    }
+  },
+  "default_agent": "bounty-radar",
+  "providers": {
+    "custom-openai-compatible": {
+      "api_format": "openai-compatible",
+      "base_url": "http://127.0.0.1:18081/v1",
+      "model": "qwen4-max"
+    }
+  }
+}
