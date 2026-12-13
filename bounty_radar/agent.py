@@ -6,10 +6,10 @@ definitions and runs them through an Agent with a durable session.
 Requires the `openminion` package (0.1.x) and a configured provider. The
 provider is selected by agent id from a project config file
 (./.openminion/agents.json); see README.md for the setup command. The
-default agent id is "bounty-radar" and the default backend is a custom
-OpenAI-compatible endpoint (the DeepSeek proxy). Any configured provider
-works — pass --agent / --config to use a different one (for example a
-Cortensor Portal profile).
+default agent id is "bounty-radar" and the submission config uses a custom
+OpenAI-compatible endpoint (e.g. qwen4-max via a local DashScope-compatible
+proxy). Any configured provider works — pass --agent / --config to use a
+different one.
 
 This module is intentionally the ONLY file that imports openminion, so the
 data layer (tools.py) stays independently testable.
@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from openminion import Agent, ProviderError, tool
+from openminion import Agent, ProviderError, TurnTimeoutError, tool
 
 from bounty_radar.tools import (
     fetch_dorahacks,
@@ -117,7 +117,7 @@ Output a Markdown report with exactly these sections:
    user has not seen before with NEW.
 2. "Skipped" — one line per source that was skipped or returned nothing,
    with the reason.
-3. "Already entered" — the seen ids, one line, so the user can confirm.
+3. "Already seen / entered" — the seen ids, one line, so the user can confirm.
 
 Be concrete and brief. Do not invent prizes, deadlines, or links; use only
 what the tools returned.
@@ -135,6 +135,57 @@ def build_prompt(seen_ids: list[str]) -> str:
     )
 
 
+# 用于识别 OpenMinion 未验证、澄清失败、全源抓取失败或泄漏内部控制标签的特征片段。
+_INVALID_REPORT_MARKERS = (
+    "i could not safely update the task conditions",
+    "closure judgment unavailable",
+    "turn marked unverified",
+    "live scan failed",
+    "<session_work_summary>",
+    "<confident_complete>",
+)
+
+
+def _validate_run_result(result: object) -> str:
+    """Validate an OpenMinion AgentRunResult and return clean report text.
+
+    Raises RuntimeError if the run did not complete cleanly or returned an
+    unverified/error message, so failed runs never overwrite reports or
+    pollute seen.json.
+    """
+    # 1. 检查运行状态：若 SDK 返回了非空 run_state，必须为 completed。
+    run_state = getattr(result, "run_state", None)
+    if run_state is not None:
+        normalized_state = str(run_state).strip().lower()
+        if normalized_state and normalized_state != "completed":
+            raise RuntimeError(
+                f"agent run did not complete cleanly (run_state={run_state})"
+            )
+
+    # 2. 检查原始结果字典中是否明确标记了错误字段或错误状态。
+    raw = getattr(result, "raw", None)
+    if isinstance(raw, dict):
+        if raw.get("error"):
+            raise RuntimeError(f"agent run reported error: {raw.get('error')}")
+        raw_status = str(raw.get("status") or "").strip().lower()
+        if raw_status in {"error", "failed", "unverified", "cancelled"}:
+            raise RuntimeError(f"agent run ended with status={raw_status}")
+
+    # 3. 检查返回正文：拒绝空文本以及已知的 clarify/closure judge/全源失败或内部标签泄漏文本。
+    text = str(getattr(result, "text", None) or "").strip()
+    if not text:
+        raise RuntimeError("agent returned an empty report")
+
+    lowered = text.lower()
+    for marker in _INVALID_REPORT_MARKERS:
+        if marker in lowered:
+            raise RuntimeError(
+                f"agent returned an invalid or unverified response (matched {marker!r})"
+            )
+
+    return text
+
+
 def run_scan(
     seen_ids: list[str],
     config_path: str | None = None,
@@ -143,9 +194,10 @@ def run_scan(
 ) -> tuple[str, str]:
     """Run one scan through the OpenMinion Agent.
 
-    Returns (report_text, session_id). Raises ProviderError when the model
-    backend fails.
+    Returns (report_text, session_id). Raises RuntimeError when the model
+    backend fails, times out, or returns an unverified/failed run result.
     """
+    # 构造包含已见过/已参加 ID 列表的任务提示词。
     prompt = build_prompt(seen_ids)
     try:
         with Agent(
@@ -162,5 +214,18 @@ def run_scan(
         ) as agent:
             result = agent.run(prompt)
     except ProviderError as exc:
+        # 将底层模型提供商异常统一转换为 RuntimeError 上抛给 CLI。
         raise RuntimeError(f"provider failed: {exc.code}: {exc.message}") from exc
-    return result.text, result.session_id
+    except TurnTimeoutError as exc:
+        # 捕获 OpenMinion 单轮超时异常，避免未处理异常直接崩溃或误写状态。
+        raise RuntimeError(f"agent turn timed out: {exc}") from exc
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        # 兜底捕获其他运行时异常，确保失败不会绕过外层保护。
+        raise RuntimeError(f"agent run failed ({type(exc).__name__}): {exc}") from exc
+
+    # 校验 run_state 与输出正文，防止未验证/失败输出被写入报告和 seen.json。
+    report_text = _validate_run_result(result)
+    resolved_session = getattr(result, "session_id", None) or session_id
+    return report_text, resolved_session

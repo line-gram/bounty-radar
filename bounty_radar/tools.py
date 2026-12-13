@@ -2,7 +2,7 @@
 
 These functions are the agent's tools' underlying implementation. They are
 kept free of any OpenMinion import so the data layer can be tested standalone
-(`python -m bounty_radar.tools --self-test`). The OpenMinion @tool wrappers
+(`python -m bounty_radar.tools`). The OpenMinion @tool wrappers
 live in agent.py and call these functions.
 
 Sources (all public, no login required except Superteam, which needs an
@@ -49,7 +49,9 @@ def _get_json_curl(url: str, headers: dict | None = None) -> object:
     Fallback for servers whose chunked responses urllib cannot finish
     (urllib raises http.client.IncompleteRead on them; curl handles them).
     """
-    cmd = ["curl", "-s", "-m", str(TIMEOUT), "-A", BROWSER_UA]
+    # 使用 -f (--fail) 让 HTTP 4xx/5xx 返回非零退出码，使用 -S 在静默模式下仍输出错误详情，
+    # 避免将服务端返回的错误 JSON 当作正常数据静默吞掉。
+    cmd = ["curl", "-s", "-S", "-f", "-m", str(TIMEOUT), "-A", BROWSER_UA]
     for key, value in (headers or {}).items():
         cmd += ["-H", f"{key}: {value}"]
     cmd.append(url)
@@ -65,6 +67,7 @@ def _get_json(url: str, headers: dict | None = None) -> object:
     Tries urllib first; on a truncated chunked response (IncompleteRead)
     it retries via curl, which tolerates the servers that trigger this.
     """
+    # 构造请求并附带浏览器 UA，避免被目标站点 WAF 拦截。
     req = urllib.request.Request(url, headers=headers or {})
     req.add_header("User-Agent", BROWSER_UA)
     req.add_header("Accept", "application/json, text/plain, */*")
@@ -73,12 +76,15 @@ def _get_json(url: str, headers: dict | None = None) -> object:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except http.client.IncompleteRead as exc:
-        # The server closed the chunked stream early. If the partial body is
-        # already complete JSON, use it; otherwise let curl finish the job.
+        # 服务端提前关闭分块流时，若已收到的内容本身是完整 JSON 则直接使用，否则回退到 curl。
         try:
             return json.loads(exc.partial.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return _get_json_curl(url, headers)
+    except urllib.error.HTTPError:
+        # HTTPError 是 URLError 的子类，必须先单独向外抛出，
+        # 防止 HTTP 4xx/5xx 鉴权或服务端错误被错误地交给 curl 重试或静默吞掉。
+        raise
     except (urllib.error.URLError, TimeoutError):
         return _get_json_curl(url, headers)
 
@@ -280,6 +286,7 @@ def fetch_superteam(max_items: int = 20) -> list[dict] | dict:
     the key is absent, returns a short dict explaining that Superteam was
     skipped, so the agent can say so instead of failing.
     """
+    # 仅在运行时从环境变量读取密钥，不在磁盘存储也不打印密钥明文。
     api_key = os.environ.get("SUPERTEAM_API_KEY", "").strip()
     retrieved_at = datetime.now(timezone.utc).isoformat()
     if not api_key:
@@ -293,10 +300,27 @@ def fetch_superteam(max_items: int = 20) -> list[dict] | dict:
     try:
         data = _get_json(SUPERTEAM_URL, headers=headers)
     except urllib.error.HTTPError as exc:
+        # 明确回报 HTTP 错误状态码，不再静默返回空列表。
         return {
             "source": "superteam",
             "skipped": True,
             "reason": f"Superteam API returned HTTP {exc.code}.",
+            "retrieved_at": retrieved_at,
+        }
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        subprocess.TimeoutExpired,
+        json.JSONDecodeError,
+        OSError,
+    ) as exc:
+        # 捕获网络中断、超时、非 JSON 响应或缺少 curl 等异常，优雅降级为 skipped，
+        # 同时对错误信息进行脱敏处理，确保不会意外回显密钥。
+        detail = str(exc).replace(api_key, "***") if api_key else str(exc)
+        return {
+            "source": "superteam",
+            "skipped": True,
+            "reason": f"Superteam API request failed ({type(exc).__name__}): {detail}",
             "retrieved_at": retrieved_at,
         }
     if isinstance(data, dict):
