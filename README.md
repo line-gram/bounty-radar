@@ -13,19 +13,19 @@ free bounty worth entering.
 One OpenMinion `Agent` with a durable session (`bounty-radar-daily`), three
 read-only tools, and a fixed instruction set:
 
-| OpenMinion building block | How Bounty Radar uses it |
+| Component | How Bounty Radar uses it |
 |---|---|
-| Agent execution | `Agent.run()` with instructions + `forced_tools` so every scan actually fetches all three sources |
-| Tools | Three `@tool(min_scope="READ_ONLY", idempotent=True)` fetchers: `fetch_makefun_competitions`, `fetch_dorahacks_events`, `fetch_superteam_listings` |
-| Sessions | Durable `session_id` (`bounty-radar-daily`) keeps the conversation across runs |
-| Memory | `seen.json` records bounty ids already reported, so re-runs only surface genuinely new arrivals (seeded with the bounties the user already entered) |
-| Permissions | All tools are read-only, so the default action policy runs them without confirmation prompts |
-| Provider abstraction | The model backend is a config choice, not code: DeepSeek proxy by default, Cortensor Portal as a one-line swap (see Setup) |
+| OpenMinion: Agent execution | `Agent.run()` with instructions + `forced_tools` so every scan actually fetches all three sources |
+| OpenMinion: Tools | Three `@tool(min_scope="READ_ONLY", idempotent=True)` fetchers: `fetch_makefun_competitions`, `fetch_dorahacks_events`, `fetch_superteam_listings` |
+| OpenMinion: Sessions | Durable `session_id` (`bounty-radar-daily`) keeps the conversation across runs |
+| OpenMinion: Permissions | All tools are annotated `min_scope="READ_ONLY", idempotent=True`, and the example config (`.openminion/agents.example.json`) sets `action_policy.mode = "bypass"` so unattended scans do not pause for interactive confirmation |
+| OpenMinion: Provider abstraction | The model backend is a config choice, not code: tested with `qwen4-max` via a local DashScope-compatible OpenAI proxy (`http://127.0.0.1:18081/v1`); Cortensor Portal is invite-only and was not live-tested (see Setup) |
+| App state (not OpenMinion Memory API) | `seen.json` is managed directly via Python stdlib `json` (seeded with initially entered bounties, then updated after each clean scan with all fetched bounty ids) and injected into the task prompt as already seen / entered ids |
 | Diagnostics | `python -m bounty_radar.tools` and `check --fetch-only` verify the whole data layer with no model needed |
 
 The agent's qualification bar (in its instructions): free to enter, prize ≥ $50,
 deadline ≥ 24 h away, doable by one AI-assisted builder, no in-person / passport /
-phone-verification / on-camera requirement, and not already entered.
+phone-verification / on-camera requirement, and not already seen / entered.
 
 ## Setup
 
@@ -44,31 +44,34 @@ Generate it with the OpenMinion setup command — this is the supported path,
 so the file is not hand-written in the repo (a template is in
 `.openminion/agents.example.json`).
 
-**Default backend — DeepSeek via an OpenAI-compatible proxy:**
+**Submission backend — `qwen4-max` via a local DashScope-compatible OpenAI proxy:**
 
 ```bash
 openminion setup \
   --provider custom-openai-compatible \
   --api-format openai-compatible \
-  --base-url http://127.0.0.1:7863/v1 \
-  --model deepseek-chat \
+  --base-url http://127.0.0.1:18081/v1 \
+  --model qwen4-max \
   --agent bounty-radar \
   --no-focus
 ```
 
 Replace `--base-url` / `--model` with your own OpenAI-compatible endpoint and
-model id. (List the models your endpoint serves with
-`curl <base-url>/models`.)
+model id (make sure the model is also set under `providers.<provider-id>.model`,
+as shown in `.openminion/agents.example.json`). List the models your endpoint
+serves with `curl <base-url>/models`.
 
-**Alternative backend — Cortensor Portal (the hackathon's own platform):**
+**Alternative backend (untested / invite-only) — Cortensor Portal:**
 
 ```bash
 export CORTENSOR_API_KEY="..."
 openminion setup --provider cortensor-portal --agent bounty-radar --no-focus
 ```
 
-Portal is an experimental hosted path and can be slow; the agent works with
-either backend because the provider is only a config choice.
+Note: Cortensor Portal is invite-only with no public self-registration page and
+was **not live-tested** for this submission (see `BUILDING_BLOCKS.md` and
+`WHAT_WE_LEARNED.md`). The command above reflects OpenMinion's config-only
+provider switching and has not been verified end-to-end against Portal.
 
 ### 2. (Optional) Superteam listings
 
@@ -97,10 +100,14 @@ python3 -m bounty_radar.tools
 python3 bounty_radar.py seen
 ```
 
-A scan saves its report to `reports/<UTC-timestamp>.md` and records the
-reported bounty ids in `seen.json`, so the next run only shows new arrivals.
+A clean, verified scan saves its report to `reports/<UTC-timestamp>.md` and
+records all bounty ids returned by the fetchers in `seen.json` (so re-runs
+treat previously fetched items as already seen / entered). Failed or unverified
+runs exit non-zero and do not write a report or modify `seen.json`.
 Use a different configured agent profile with `--agent <id>` and a different
 config file with `--config <path>`.
+If you install the package with `pip install .`, you can also invoke the CLI
+directly as `bounty-radar check` or `bounty-radar seen`.
 
 ## Demo (for the submission video)
 
@@ -108,8 +115,9 @@ config file with `--config <path>`.
 bash demo.sh
 ```
 
-Runs the data-layer self-test, then the full agent scan, then shows the saved
-report and the updated seen store — the whole flow in about three minutes.
+Runs the data-layer self-test, then the full agent scan, then lists the three
+most recent saved report filenames (`ls -t reports/ | head -3`) and prints the
+first entries of `seen.json` — the whole flow in about three minutes.
 The video is a screen recording of this script; no voice or camera is needed.
 The recorded demo is [`demo.mp4`](demo.mp4) (1–5 min, no voice).
 
@@ -129,7 +137,9 @@ The recorded demo is [`demo.mp4`](demo.mp4) (1–5 min, no voice).
   listing page's payload gives the featured events, and each event's own
   payload carries the full record (title, `bonusPrice`/`bonusToken`,
   `timelineStart`/`timelineEnd`, `venueForm`, description). Verified live
-  (8 open events, correct prizes and deadlines).
+  (up to 8 featured banner slugs in the payload; 6 open events returned after
+  deadline filtering in the 2026-12-08/09 scans, with accurate prizes and
+  deadlines).
 - **OpenMinion's Python API is small and sufficient**: `Agent` +
   `@tool(min_scope="READ_ONLY", idempotent=True)` + `forced_tools` + a
   durable `session_id` covers the whole agent. The `tool_agent.py`,
@@ -142,10 +152,10 @@ The recorded demo is [`demo.mp4`](demo.mp4) (1–5 min, no voice).
 ## What broke (and how it was fixed)
 
 - **make.fun's API breaks `urllib`.** The ~57 KB chunked response raises
-  `http.client.IncompleteRead` in `urllib` (the same failure mode as the
-  Delphi helper's 98 KB markets file). Fixed in `tools._get_json`: on
+  `http.client.IncompleteRead` in `urllib`. Fixed in `tools._get_json`: on
   `IncompleteRead` it uses the partial body when it parses, otherwise it
-  falls back to `curl`, which tolerates these responses. Verified live.
+  falls back to `curl -f`, which tolerates chunked responses while still
+  failing on HTTP 4xx/5xx errors. Verified live.
 - **DoraHacks' JSON list API is not publicly documented.** `/api/hackathons`
   404s and `/api/v1/...` routes hit the WAF "Human Verification" page; the
   listing page itself is client-side rendered, so its HTML contains no event
@@ -156,17 +166,19 @@ The recorded demo is [`demo.mp4`](demo.mp4) (1–5 min, no voice).
   `None`, paid ones as a string (`"0.50"`), and `entryFeesUsd` as `"0.00"`.
   The filter now parses the fee numerically and treats unparseable/missing
   as free. Also, 49 of the 50 feed items are `status: "resolved"` — the
-  filter now requires `status == "open"` as well as a future deadline.
-- **No model backend on the build machine.** The DeepSeek proxy the project
-  defaults to runs on the operator's machine, and Cortensor Portal needs a
-  signup + API key. So the agent is deliberately provider-agnostic: the
-  backend is a config file, and `--fetch-only` lets anyone verify the data
-  layer with no model at all.
+  filter now requires `status in (None, "open")` as well as a future deadline.
+- **Intermittent local backend availability during development.** The local
+  DashScope-compatible proxy was initially unavailable on the build machine
+  (later restarted on 2026-12-08 for full model-backed scans; see
+  `BUILDING_BLOCKS.md`), and Cortensor Portal is invite-only. So the agent is
+  deliberately provider-agnostic: the backend is a config file, and
+  `--fetch-only` lets anyone verify the data layer with no model at all.
 
 ## What should improve
 
 - **DoraHacks coverage is featured-only.** The `_payload.json` route returns
-  the featured/banner events (8 at the time of writing), not the full
+  the featured/banner events (up to 8 featured banners, of which 6 were still
+  open in the 2026-12-08/09 scans), not the full
   paginated listing. The fix is to identify the list API the DoraHacks
   frontend calls once its JS is rendered (or to use an official API if one
   is published) and add it as a fourth fetcher.
@@ -194,5 +206,5 @@ The recorded demo is [`demo.mp4`](demo.mp4) (1–5 min, no voice).
 
 ## License
 
-Apache-2.0. Built with OpenMinion 0.1 (Apache-2.0). Not affiliated with
+[MIT](LICENSE). Built with OpenMinion 0.1 (Apache-2.0). Not affiliated with
 make.fun, DoraHacks, Superteam, or Cortensor.
