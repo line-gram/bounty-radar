@@ -57,7 +57,7 @@ provider-agnostic instead of depending on it.
 |---|---|---|
 | make.fun | Public JSON API `GET /api/competitions` | Verified live. Clean, complete fields (`entryFeeUsd`, `deadline`, `status`, `rewardAmount`). |
 | DoraHacks | Nuxt `_payload.json` files | Verified live (up to 8 featured banner slugs in the payload; 6 open events returned after deadline filtering in the 2026-12-08/09 scans, with accurate prizes and deadlines). The JSON list API is not public: `/api/hackathons` 404s and `/api/v1/...` routes hit the WAF "Human Verification" page; the listing page is client-side rendered so its HTML contains no event data. |
-| Superteam Earn | Agent-listings API (Bearer key) | **Skipped without `SUPERTEAM_API_KEY`.** The fetcher is implemented; it needs a key to contribute. A public, keyless listing endpoint would make this source work out of the box. |
+| Superteam Earn | Agent-listings API (Bearer key) | **Verified live with a key on 2026-12-09: returned 0 agent-eligible listings** (see `reports/2026-12-09-0642.md`). Without `SUPERTEAM_API_KEY` the source is skipped gracefully and the report says so. A public, keyless listing endpoint would make this source work out of the box. |
 
 ## Infra note
 

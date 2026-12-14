@@ -192,3 +192,72 @@ def test_package_console_entry_point_exports_main(
     captured = capsys.readouterr()
     assert rc == 0
     assert captured.out.strip().splitlines() == ["alpha", "beta"]
+
+
+@pytest.mark.parametrize(
+    ("wrapper_name", "fetcher_name", "source"),
+    [
+        ("fetch_makefun_competitions", "fetch_makefun", "make.fun"),
+        ("fetch_dorahacks_events", "fetch_dorahacks", "dorahacks"),
+    ],
+)
+@pytest.mark.parametrize(
+    "exc",
+    [
+        RuntimeError("network unreachable"),
+        json.JSONDecodeError("Expecting value", "<html>Human Verification</html>", 0),
+    ],
+)
+def test_tool_wrappers_degrade_to_skipped_on_fetch_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    wrapper_name: str,
+    fetcher_name: str,
+    source: str,
+    exc: Exception,
+) -> None:
+    """验证 make.fun/DoraHacks 工具失败时降级为 skipped dict 而非抛错（审计 B3）。"""
+
+    def boom(*args, **kwargs):
+        # 模拟数据源宕机或 WAF 返回 HTML 导致 JSON 解析失败。
+        raise exc
+
+    monkeypatch.setattr(agent_mod, fetcher_name, boom)
+    result = getattr(agent_mod, wrapper_name)()
+
+    assert result["items"]["source"] == source
+    assert result["items"]["skipped"] is True
+    assert type(exc).__name__ in result["items"]["reason"]
+    assert result["retrieved_at"]
+    # content 必须是可解析的 JSON，且与 items 一致，模型才能读懂跳过原因。
+    assert json.loads(result["content"]) == result["items"]
+
+
+def test_tool_wrappers_return_items_on_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证抓取成功时工具包装器仍返回正常 items 列表（降级不影响正常路径）。"""
+    sample = [{"source": "make.fun", "id": "x-1", "title": "Example"}]
+    monkeypatch.setattr(agent_mod, "fetch_makefun", lambda max_items=50: sample)
+
+    result = agent_mod.fetch_makefun_competitions()
+
+    assert result["items"] == sample
+    assert json.loads(result["content"]) == sample
+    assert result["retrieved_at"]
+
+
+def test_cmd_fetch_only_returns_nonzero_when_core_sources_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证 make.fun 与 DoraHacks 都失败时 cmd_fetch_only 返回 1（审计 B4）。"""
+
+    def boom(*args, **kwargs):
+        # 模拟核心数据源整体不可用。
+        raise RuntimeError("source down")
+
+    monkeypatch.setattr(cli, "fetch_makefun", boom)
+    monkeypatch.setattr(cli, "fetch_dorahacks", boom)
+    monkeypatch.setattr(
+        cli,
+        "fetch_superteam",
+        lambda: {"source": "superteam", "skipped": True, "reason": "no key"},
+    )
+    assert cli.cmd_fetch_only() == 1

@@ -25,7 +25,6 @@ import json
 import os
 import re
 import subprocess
-import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -102,12 +101,18 @@ def _iso(ts: float | int | str | None) -> str | None:
 
 
 def _is_future(iso_ts: str | None) -> bool:
+    """判断 ISO 时间字符串是否在未来；无时区后缀的字符串按 UTC 处理。"""
     if not iso_ts:
         return False
     try:
         dt = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
+        # 部分数据源的 deadline 不带时区后缀（naive datetime），直接与 aware 的
+        # now 比较会抛 TypeError 并拖垮整个数据源；统一按 UTC 补齐时区。
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
         return dt > datetime.now(timezone.utc)
-    except ValueError:
+    except (ValueError, TypeError):
+        # 无法解析的时间一律视为非未来（过滤掉），不让单条坏数据中断抓取。
         return False
 
 
@@ -360,7 +365,12 @@ def fetch_superteam(max_items: int = 20) -> list[dict] | dict:
 # ---------------------------------------------------------------- self-test
 
 def _self_test() -> int:
-    """Fetch all three sources and print a compact summary. No LLM needed."""
+    """Fetch all three sources and print a compact summary. No LLM needed.
+
+    返回码：make.fun 与 DoraHacks 两个免密钥源都失败时返回 1，
+    让脚本/demo 能检测到数据层整体不可用；Superteam 跳过不算失败。
+    """
+    core_failures = 0
     print("== make.fun ==")
     try:
         mf = fetch_makefun()
@@ -368,6 +378,7 @@ def _self_test() -> int:
         for it in mf[:5]:
             print(f"  - {it['title']} | ${it['prize_usd']} | {it['deadline']} | {it['url']}")
     except Exception as exc:  # noqa: BLE001 - self-test reports, never crashes
+        core_failures += 1
         print(f"  FAILED: {exc}")
 
     print("== dorahacks ==")
@@ -377,6 +388,7 @@ def _self_test() -> int:
         for it in dh[:5]:
             print(f"  - {it['title']} | {it['prize_usd']} {it['prize_token']} | {it['deadline']} | {it['url']}")
     except Exception as exc:  # noqa: BLE001
+        core_failures += 1
         print(f"  FAILED: {exc}")
 
     print("== superteam ==")
@@ -390,7 +402,8 @@ def _self_test() -> int:
                 print(f"  - {it['title']} | {it['prize_usd']} | {it['url']}")
     except Exception as exc:  # noqa: BLE001
         print(f"  FAILED: {exc}")
-    return 0
+    # 两个免密钥核心源都挂了才算自检失败；Superteam 无密钥跳过不影响返回码。
+    return 1 if core_failures == 2 else 0
 
 
 if __name__ == "__main__":

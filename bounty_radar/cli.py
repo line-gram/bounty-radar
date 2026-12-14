@@ -96,8 +96,13 @@ def collect_ids(report_text: str, fetched: list[dict]) -> list[str]:
 
 
 def cmd_fetch_only() -> int:
-    """Run the fetchers without a model and print the raw lists."""
+    """Run the fetchers without a model and print the raw lists.
+
+    返回码：make.fun 与 DoraHacks 两个免密钥源都失败时返回 1，
+    让脚本/demo 能检测到数据层整体不可用；Superteam 跳过不算失败。
+    """
     # 依次调用三个纯标准库抓取器并打印摘要，单个数据源失败不影响其他数据源输出。
+    core_failures = 0
     print("== make.fun (open + free) ==")
     try:
         mf = fetch_makefun()
@@ -105,6 +110,7 @@ def cmd_fetch_only() -> int:
         for it in mf:
             print(f"  - {it['title']} | ${it['prize_usd']} | {it['deadline']} | {it['url']}")
     except Exception as exc:  # noqa: BLE001 - CLI reports, never crashes
+        core_failures += 1
         print(f"  FAILED: {exc}")
 
     print("== dorahacks (open, featured) ==")
@@ -114,6 +120,7 @@ def cmd_fetch_only() -> int:
         for it in dh:
             print(f"  - {it['title']} | {it['prize_usd']} {it['prize_token']} | {it['deadline']} | {it['url']}")
     except Exception as exc:  # noqa: BLE001
+        core_failures += 1
         print(f"  FAILED: {exc}")
 
     print("== superteam ==")
@@ -127,7 +134,8 @@ def cmd_fetch_only() -> int:
                 print(f"  - {it['title']} | {it['prize_usd']} | {it['url']}")
     except Exception as exc:  # noqa: BLE001
         print(f"  FAILED: {exc}")
-    return 0
+    # 两个免密钥核心源都挂了才算失败；Superteam 无密钥跳过不影响返回码。
+    return 1 if core_failures == 2 else 0
 
 
 def cmd_check(agent_id: str, config_path: str | None, fetch_only: bool) -> int:

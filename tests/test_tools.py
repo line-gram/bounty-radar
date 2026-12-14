@@ -150,3 +150,55 @@ def test_fetch_superteam_skips_when_api_key_unset(monkeypatch: pytest.MonkeyPatc
     res = tools.fetch_superteam()
     assert isinstance(res, dict)
     assert res["skipped"] is True
+
+
+@pytest.mark.parametrize(
+    ("iso_ts", "expected"),
+    [
+        ("2999-01-01T00:00:00", True),  # 无时区后缀的未来时间：按 UTC 处理，不抛 TypeError
+        ("2000-01-01T00:00:00", False),  # 无时区后缀的过去时间
+        ("2999-01-01T00:00:00Z", True),  # 带 Z 后缀
+        ("2999-01-01T00:00:00+00:00", True),  # 带显式时区偏移
+        ("2000-01-01T00:00:00+00:00", False),
+        ("not-a-date", False),  # 无法解析：过滤掉，不中断抓取
+        ("", False),
+        (None, False),
+    ],
+)
+def test_is_future_handles_naive_and_aware_datetimes(iso_ts, expected) -> None:
+    """验证 _is_future 对无时区 deadline 不再抛 TypeError（审计 B2 回归测试）。"""
+    assert tools._is_future(iso_ts) is expected
+
+
+def test_self_test_returns_nonzero_when_core_sources_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证 make.fun 与 DoraHacks 都失败时 _self_test 返回 1（审计 B4）。"""
+
+    def boom(*args, **kwargs):
+        # 模拟核心数据源整体不可用。
+        raise RuntimeError("source down")
+
+    monkeypatch.setattr(tools, "fetch_makefun", boom)
+    monkeypatch.setattr(tools, "fetch_dorahacks", boom)
+    monkeypatch.setattr(
+        tools,
+        "fetch_superteam",
+        lambda: {"source": "superteam", "skipped": True, "reason": "no key"},
+    )
+    assert tools._self_test() == 1
+
+
+def test_self_test_returns_zero_when_one_core_source_ok(monkeypatch: pytest.MonkeyPatch) -> None:
+    """验证只有一个核心源失败时 _self_test 仍返回 0。"""
+
+    def boom(*args, **kwargs):
+        # 模拟单个数据源失败。
+        raise RuntimeError("source down")
+
+    monkeypatch.setattr(tools, "fetch_makefun", boom)
+    monkeypatch.setattr(tools, "fetch_dorahacks", lambda: [])
+    monkeypatch.setattr(
+        tools,
+        "fetch_superteam",
+        lambda: {"source": "superteam", "skipped": True, "reason": "no key"},
+    )
+    assert tools._self_test() == 0

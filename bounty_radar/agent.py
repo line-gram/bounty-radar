@@ -29,6 +29,25 @@ from bounty_radar.tools import (
 )
 
 
+def _skipped_result(source: str, exc: Exception) -> dict:
+    """把单个数据源的抓取失败包装成 skipped 结果，与 Superteam 的降级格式一致。
+
+    这样某个源宕机/WAF 返回 HTML 时，agent 仍能产出干净的报告并在
+    "Skipped" 一节说明原因，而不是整轮运行被工具错误拖垮、报告不保存。
+    """
+    skipped = {
+        "source": source,
+        "skipped": True,
+        "reason": f"{source} fetch failed ({type(exc).__name__}): {exc}",
+        "retrieved_at": datetime.now(timezone.utc).isoformat(),
+    }
+    return {
+        "content": json.dumps(skipped, ensure_ascii=False),
+        "retrieved_at": skipped["retrieved_at"],
+        "items": skipped,
+    }
+
+
 @tool(min_scope="READ_ONLY", idempotent=True)
 def fetch_makefun_competitions(max_items: int = 50) -> dict:
     """Fetch open, free make.fun competitions (soonest deadline first).
@@ -41,7 +60,11 @@ def fetch_makefun_competitions(max_items: int = 50) -> dict:
     deadline, entry_fee_usd, status, category, skills, submissions,
     summary, retrieved_at.
     """
-    items = fetch_makefun(max_items=max_items)
+    # 抓取失败时优雅降级为 skipped（与 Superteam 一致），不拖垮整轮扫描。
+    try:
+        items = fetch_makefun(max_items=max_items)
+    except Exception as exc:  # noqa: BLE001 - 工具层降级，原因写入报告
+        return _skipped_result("make.fun", exc)
     return {
         "content": json.dumps(items, ensure_ascii=False),
         "retrieved_at": datetime.now(timezone.utc).isoformat(),
@@ -62,7 +85,11 @@ def fetch_dorahacks_events(max_events: int = 12) -> dict:
     retrieved_at. Covers the featured events; the full paginated listing
     is a known limitation (see README.md).
     """
-    items = fetch_dorahacks(max_events=max_events)
+    # 抓取失败时优雅降级为 skipped（与 Superteam 一致），不拖垮整轮扫描。
+    try:
+        items = fetch_dorahacks(max_events=max_events)
+    except Exception as exc:  # noqa: BLE001 - 工具层降级，原因写入报告
+        return _skipped_result("dorahacks", exc)
     return {
         "content": json.dumps(items, ensure_ascii=False),
         "retrieved_at": datetime.now(timezone.utc).isoformat(),
