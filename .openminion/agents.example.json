@@ -9,6 +9,9 @@
     }
   },
   "default_agent": "bounty-radar",
+  "runtime": {
+    "chat_turn_timeout_seconds": 300
+  },
   "providers": {
     "custom-openai-compatible": {
       "api_format": "openai-compatible",
