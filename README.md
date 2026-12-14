@@ -59,7 +59,10 @@ openminion setup \
 Replace `--base-url` / `--model` with your own OpenAI-compatible endpoint and
 model id (make sure the model is also set under `providers.<provider-id>.model`,
 as shown in `.openminion/agents.example.json`). List the models your endpoint
-serves with `curl <base-url>/models`.
+serves with `curl <base-url>/models`. Keep
+`runtime.chat_turn_timeout_seconds` at 300 or higher in the config (as in
+`.openminion/agents.example.json`): the SDK default of 90 s is too short for a
+three-source scan and will raise `TurnTimeoutError`.
 
 **Alternative backend (untested / invite-only) — Cortensor Portal:**
 
@@ -108,6 +111,10 @@ Use a different configured agent profile with `--agent <id>` and a different
 config file with `--config <path>`.
 If you install the package with `pip install .`, you can also invoke the CLI
 directly as `bounty-radar check` or `bounty-radar seen`.
+
+Tests (offline, all network calls mocked):
+`pip install pytest && python -m pytest tests/ -q` — 39 tests covering the
+fetch layer, tool degradation, run validation, and CLI state protection.
 
 ## Demo (for the submission video)
 
